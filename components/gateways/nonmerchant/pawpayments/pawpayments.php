@@ -24,6 +24,16 @@
 class Pawpayments extends NonmerchantGateway
 {
     /**
+     * What validate() answers for each refusal of Webhook::verifyRequest(), by
+     * its HTTP status: reason phrase, input error field, rule, language key.
+     */
+    private const WEBHOOK_REFUSALS = [
+        503 => ['Service Unavailable', 'gateway', 'not_configured', 'Pawpayments.!error.not_configured'],
+        401 => ['Unauthorized', 'signature', 'invalid', 'Pawpayments.!error.signature.invalid'],
+        400 => ['Bad Request', 'payload', 'invalid', 'Pawpayments.!error.payload.invalid'],
+    ];
+
+    /**
      * @var array An array of meta data for this gateway
      */
     private $meta;
@@ -35,6 +45,9 @@ class Pawpayments extends NonmerchantGateway
     {
         // Load configuration required by this gateway
         $this->loadConfig(dirname(__FILE__) . DS . 'config.json');
+
+        // The bundled PawPayments PHP SDK
+        Loader::load(dirname(__FILE__) . DS . 'init.php');
 
         // Load components required by this gateway
         Loader::loadComponents($this, ['Input']);
@@ -105,9 +118,16 @@ class Pawpayments extends NonmerchantGateway
             'ttl' => [
                 'valid' => [
                     'rule' => function ($ttl) {
-                        return $ttl === '' || (ctype_digit((string) $ttl) && (int) $ttl >= 300 && (int) $ttl <= 86400);
+                        return $ttl === '' || (ctype_digit((string) $ttl)
+                            && (int) $ttl >= \PawPayments\Sdk\Invoice::TTL_MIN
+                            && (int) $ttl <= \PawPayments\Sdk\Invoice::TTL_MAX);
                     },
-                    'message' => Language::_('Pawpayments.!error.ttl.valid', true),
+                    'message' => Language::_(
+                        'Pawpayments.!error.ttl.valid',
+                        true,
+                        \PawPayments\Sdk\Invoice::TTL_MIN,
+                        \PawPayments\Sdk\Invoice::TTL_MAX
+                    ),
                 ],
             ],
         ];
@@ -131,8 +151,6 @@ class Pawpayments extends NonmerchantGateway
      */
     public function buildProcess(array $contact_info, $amount, array $invoice_amounts = null, array $options = null)
     {
-        Loader::load(dirname(__FILE__) . DS . 'init.php');
-
         $this->view = $this->makeView(
             'process',
             'default',
@@ -152,7 +170,7 @@ class Pawpayments extends NonmerchantGateway
 
         $client = new \PawPayments\Sdk\PawPaymentsClient(
             $this->meta['api_key'] ?? '',
-            $this->meta['api_base_url'] ?: 'https://api.pawpayments.com'
+            (string) ($this->meta['api_base_url'] ?? '') // empty: the SDK's default
         );
 
         $params = [
@@ -163,7 +181,7 @@ class Pawpayments extends NonmerchantGateway
             // customer can top it up; VARY (right for balance top-ups) finalises on the
             // first payment, making a shortfall terminal.
             'billing_type' => 'STATIC',
-            'ttl' => (int) ($this->meta['ttl'] ?: 3600),
+            'ttl' => \PawPayments\Sdk\Invoice::ttl((string) ($this->meta['ttl'] ?? '')),
             'notify_url' => $callback_url,
             'on_cancel_url' => $return_url,
             'description' => $options['description'] ?? null,
@@ -210,7 +228,7 @@ class Pawpayments extends NonmerchantGateway
     {
         return $this->handleWebhook(
             (string) file_get_contents('php://input'),
-            (string) ($_SERVER['HTTP_X_PAW_SIGNATURE'] ?? '')
+            \PawPayments\Sdk\Webhook::requestSignature()
         );
     }
 
@@ -226,41 +244,28 @@ class Pawpayments extends NonmerchantGateway
      */
     private function handleWebhook($raw_body, $signature)
     {
-        $api_key = (string) ($this->meta['api_key'] ?? '');
-        if ($api_key === '') {
-            header('HTTP/1.1 503 Service Unavailable');
-            $this->Input->setErrors(
-                ['gateway' => ['not_configured' => Language::_('Pawpayments.!error.not_configured', true)]]
-            );
-
-            return [];
-        }
-
-        Loader::load(dirname(__FILE__) . DS . 'init.php');
-
         $this->log($_SERVER['REQUEST_URI'] ?? 'pawpayments', $raw_body, 'output', true);
 
-        // Reject anything that does not carry a valid HMAC signature
-        if ($raw_body === ''
-            || $signature === ''
-            || !\PawPayments\Sdk\Webhook::verifyRawBody($raw_body, $signature, $api_key)
-        ) {
-            header('HTTP/1.1 401 Unauthorized');
-            $this->Input->setErrors(
-                ['signature' => ['invalid' => Language::_('Pawpayments.!error.signature.invalid', true)]]
-            );
-
-            return [];
-        }
-
+        // Only a webhook signed with this gateway's key, carrying a JSON object:
+        // 503 while there is no key (an empty HMAC key makes any signature
+        // computable), 401 for a missing or wrong signature, 400 for an empty
+        // body or one that is not JSON.
         try {
-            $payload = \PawPayments\Sdk\Webhook::parsePayload($raw_body);
-        } catch (\Exception $e) {
+            $payload = \PawPayments\Sdk\Webhook::verifyInvoiceRequest(
+                (string) $raw_body,
+                (string) $signature,
+                (string) ($this->meta['api_key'] ?? '')
+            );
+        } catch (\PawPayments\Sdk\Exception\WebhookVerificationException $e) {
+            [$reason, $field, $rule, $message] = self::WEBHOOK_REFUSALS[$e->getHttpStatus()];
+            header('HTTP/1.1 ' . $e->getHttpStatus() . ' ' . $reason);
+            $this->Input->setErrors([$field => [$rule => Language::_($message, true)]]);
+
             return [];
         }
 
         // Permanent-address deposits are not bound to a Blesta invoice; ack only
-        if (!empty($payload['permanent_address_id'])) {
+        if ($payload === null) {
             return [];
         }
 
@@ -279,15 +284,13 @@ class Pawpayments extends NonmerchantGateway
             // An expired STATIC invoice the client paid in part: the merchant
             // keeps the partial, so the transaction recorded as pending for it
             // is approved for that amount and applied to the invoices in order.
-            $amount = (float) $payload['fiat_amount'];
+            $amount = \PawPayments\Sdk\Webhook::keptPartialAmount($payload);
             $invoices = $this->invoicesCoveredBy($invoices, $amount);
         } elseif ($status === 'approved') {
-            // `fiat_amount` is what the deposit was worth when credited (live
-            // rate, net of commission); on a settled invoice it can land a
-            // fraction under the per-invoice amounts in `invoices`, which Blesta
-            // then refuses to apply in full.
-            $amount = max((float) ($payload['fiat_amount'] ?? 0),
-                          (float) ($payload['initial_fiat_amount'] ?? 0));
+            // The issued amount, or more for `paid_over`: a `fiat_amount` a
+            // fraction under the per-invoice amounts in `invoices` is one Blesta
+            // refuses to apply in full (see Webhook::settledAmount()).
+            $amount = \PawPayments\Sdk\Webhook::settledAmount($payload);
         } else {
             // A still-open partial keeps the real amount received (never
             // `amount`, which is the crypto amount).
@@ -366,17 +369,18 @@ class Pawpayments extends NonmerchantGateway
      */
     private function mapStatus($status, $fiat_amount = null)
     {
+        if (in_array($status, \PawPayments\Sdk\Webhook::PAID_STATUSES, true)) {
+            return 'approved';
+        }
         switch ($status) {
-            case 'success':
-            case 'paid_over':
-                return 'approved';
             case 'confirming':
             case 'partially_paid':
                 return 'pending';
             case 'cancelled':
                 // `cancelled` is an expired STATIC invoice after a partial
                 // payment the merchant keeps; without one there is nothing.
-                return is_numeric($fiat_amount) && (float) $fiat_amount > 0 ? 'approved' : 'declined';
+                $kept = \PawPayments\Sdk\Webhook::keptPartialAmount(['status' => $status, 'fiat_amount' => $fiat_amount]);
+                return $kept !== null ? 'approved' : 'declined';
             case 'failed':
             case 'high_risk':
                 return 'declined';

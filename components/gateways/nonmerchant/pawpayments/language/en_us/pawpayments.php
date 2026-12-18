@@ -13,7 +13,7 @@ $lang['Pawpayments.meta.ttl'] = 'Invoice TTL (seconds)';
 
 $lang['Pawpayments.meta.api_key_note'] = 'Your PawPayments API key from the merchant dashboard.';
 $lang['Pawpayments.meta.api_base_url_note'] = 'Leave as the default unless instructed otherwise.';
-$lang['Pawpayments.meta.ttl_note'] = 'How long a payment invoice stays open, in seconds (300–86400).';
+$lang['Pawpayments.meta.ttl_note'] = 'How long a payment invoice stays open, in seconds (%1$s–%2$s).';
 
 // Webhook
 $lang['Pawpayments.webhook'] = 'PawPayments Webhook';
@@ -25,7 +25,8 @@ $lang['Pawpayments.buildprocess.submit'] = 'Pay with Crypto';
 // Errors
 $lang['Pawpayments.!error.api_key.empty'] = 'Please enter your PawPayments API Key.';
 $lang['Pawpayments.!error.api_base_url.valid'] = 'Please enter a valid API Base URL.';
-$lang['Pawpayments.!error.ttl.valid'] = 'Invoice TTL must be a whole number of seconds between 300 and 86400.';
+$lang['Pawpayments.!error.ttl.valid'] = 'Invoice TTL must be a whole number of seconds between %1$s and %2$s.';
 $lang['Pawpayments.!error.create.failed'] = 'The payment could not be created. Please try again or contact support.';
 $lang['Pawpayments.!error.signature.invalid'] = 'The webhook signature could not be verified.';
+$lang['Pawpayments.!error.payload.invalid'] = 'The webhook carried no JSON object.';
 $lang['Pawpayments.!error.not_configured'] = 'The PawPayments gateway is not configured (API key is empty).';

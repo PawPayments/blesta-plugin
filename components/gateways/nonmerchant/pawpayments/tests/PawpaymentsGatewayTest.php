@@ -134,7 +134,7 @@ class PawpaymentsGatewayTest extends TestCase
 
     public function testWebhookSignatureVerifies(): void
     {
-        require_once dirname(__DIR__) . '/vendor/pawpayments/sdk/src/Webhook.php';
+        require_once dirname(__DIR__) . '/vendor/pawpayments/sdk/src/autoload.php';
 
         $apiKey = 'test_api_key_abc123';
         $body = '{"order_id":"abc","status":"success","fiat_amount":10.0}';
@@ -211,9 +211,40 @@ class PawpaymentsGatewayTest extends TestCase
         $this->assertSame([], $this->invoke('handleWebhook', ['nope', hash_hmac('sha256', 'nope', self::KEY)]));
     }
 
+    public function testEmptyBodyIsABadRequestNotABadSignature(): void
+    {
+        // 400 as in the other plugins (validate() answered 401 before).
+        $this->gateway->setMeta(['api_key' => self::KEY]);
+
+        $this->assertSame([], $this->invoke('handleWebhook', ['', hash_hmac('sha256', '', self::KEY)]));
+        $this->assertSame(['payload'], array_keys($this->gateway->Input->errors));
+    }
+
+    public function testSignedBodyThatIsNotAJsonObjectIsABadRequest(): void
+    {
+        $this->gateway->setMeta(['api_key' => self::KEY]);
+
+        foreach (['nope', '[{"order_id":"po1","status":"success"}]'] as $body) {
+            $this->gateway->Input->errors = [];
+            $this->assertSame([], $this->invoke('handleWebhook', [$body, hash_hmac('sha256', $body, self::KEY)]));
+            $this->assertSame(['payload'], array_keys($this->gateway->Input->errors), $body);
+        }
+    }
+
     public function testPermanentAddressDepositRecordsNothing(): void
     {
         $this->assertSame([], $this->webhook(['status' => 'success', 'permanent_address_id' => 'pa1', 'fiat_amount' => 100]));
+    }
+
+    public function testPermanentAddressDepositAcknowledgedWithoutErrorsOnlyOnceVerified(): void
+    {
+        $deposit = ['status' => 'success', 'permanent_address_id' => 'pa1', 'fiat_amount' => 100];
+
+        $this->assertSame([], $this->webhook($deposit));
+        $this->assertSame([], $this->gateway->Input->errors);
+
+        $this->assertSame([], $this->webhook($deposit, 'another_company_key'));
+        $this->assertSame(['signature'], array_keys($this->gateway->Input->errors));
     }
 
     public function testPaidWebhookIsApprovedForTheInvoicesItNames(): void

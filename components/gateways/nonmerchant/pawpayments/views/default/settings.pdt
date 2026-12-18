@@ -9,16 +9,16 @@
 <div class="mb-3">
     <?php
     $this->Form->label($this->_('Pawpayments.meta.api_base_url', true), 'api_base_url', ['class' => 'form-label']);
-    $this->Form->fieldText('api_base_url', ($meta['api_base_url'] ?? 'https://api.pawpayments.com'), ['id' => 'api_base_url', 'class' => 'form-control']);
+    $this->Form->fieldText('api_base_url', ($meta['api_base_url'] ?? \PawPayments\Sdk\PawPaymentsClient::DEFAULT_BASE_URL), ['id' => 'api_base_url', 'class' => 'form-control']);
     ?>
     <span class="form-text text-muted"><?php $this->_('Pawpayments.meta.api_base_url_note'); ?></span>
 </div>
 <div class="mb-3">
     <?php
     $this->Form->label($this->_('Pawpayments.meta.ttl', true), 'ttl', ['class' => 'form-label']);
-    $this->Form->fieldText('ttl', ($meta['ttl'] ?? '3600'), ['id' => 'ttl', 'class' => 'form-control']);
+    $this->Form->fieldText('ttl', ($meta['ttl'] ?? (string) \PawPayments\Sdk\Invoice::TTL_DEFAULT), ['id' => 'ttl', 'class' => 'form-control']);
     ?>
-    <span class="form-text text-muted"><?php $this->_('Pawpayments.meta.ttl_note'); ?></span>
+    <span class="form-text text-muted"><?php $this->_('Pawpayments.meta.ttl_note', false, \PawPayments\Sdk\Invoice::TTL_MIN, \PawPayments\Sdk\Invoice::TTL_MAX); ?></span>
 </div>
 
 <div class="title_row">
